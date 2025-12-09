@@ -29,7 +29,9 @@ def run_sequence_novelty_search(cfg: ProjectConfig, fasta_path: Path) -> Dict[st
     out_dir.mkdir(parents=True, exist_ok=True)
 
     out_tab = out_dir / f"{fasta_path.stem}_psiblast.tsv"
-    db_path = cfg.novelty.db_dir  # user provides full DB path here
+    # Treat cfg.novelty.db_dir as a directory and use a fixed BLAST DB prefix under it.
+    db_root = cfg.novelty.db_dir
+    db_path = db_root / "blast_db"
 
     cmd = [
         str(cfg.novelty.psiblast_cmd),
@@ -100,7 +102,9 @@ def run_structure_novelty_search(cfg: ProjectConfig, pdb_path: Path) -> Dict[str
     out_dir = cfg.novelty.out_dir / "struct"
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    db_path = cfg.novelty.db_dir
+    # Treat cfg.novelty.db_dir as a directory and use a fixed Foldseek DB prefix under it.
+    db_root = cfg.novelty.db_dir
+    db_path = db_root / "fs_db"
     tmp_dir = out_dir / f"{pdb_path.stem}_fs_tmp"
     tmp_dir.mkdir(parents=True, exist_ok=True)
     result_tsv = out_dir / f"{pdb_path.stem}_foldseek.tsv"
@@ -158,6 +162,7 @@ def run_structure_novelty_search(cfg: ProjectConfig, pdb_path: Path) -> Dict[str
         json.dump(summary, jf, indent=2)
 
     return summary
+
 
 
 

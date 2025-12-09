@@ -12,20 +12,35 @@ All heavy lifting by these tools is done via external CLIs; this package focuses
 
 ## Installation
 
-1. Create and activate a conda environment:
+The recommended setup is:
+
+1. Use RFdiffusion’s `SE3nv` conda environment (Python 3.9) and install this package into it.
+2. Use a separate `colabfold-3.10` environment for ColabFold, and point the config at its `colabfold_batch` binary.
+
+High-level steps (details in `SETUP.md`):
 
 ```bash
-conda env create -f environment.yml
-conda activate vwf-binder-design
-```
+# 1) Create RFdiffusion env and install RFdiffusion (see external/RFdiffusion/README.md)
+cd external/RFdiffusion
+conda env create -f env/SE3nv.yml
+conda activate SE3nv
+# install SE3Transformer + rfdiffusion package as per README
 
-2. Install the package in editable mode:
-
-```bash
+# 2) Install this pipeline into SE3nv
+cd /path/to/vwf-binder-design
+pip install -r requirements.txt
 pip install -e .
+
+# 3) (Separately) create a Python 3.10 env for ColabFold and install it
+conda create -n colabfold-3.10 python=3.10
+conda activate colabfold-3.10
+cd /path/to/vwf-binder-design/external/ColabFold
+pip install .
 ```
 
-For a more complete, production-style setup (including RFdiffusion’s SE3nv environment, ProteinMPNN, ColabFold, PSI-BLAST, Foldseek, and lightweight databases) see `SETUP.md`.
+Then set `structure_prediction.af2_cmd` in your YAML config to the full path returned by `which colabfold_batch` in the `colabfold-3.10` env.
+
+For a complete, step-by-step setup (including model downloads and novelty DB creation) see `SETUP.md`.
 
 ## External Dependencies (Not Installed by This Package)
 
@@ -42,15 +57,26 @@ Their executable paths and database locations are configured via `configs/*.yaml
 
 ## Basic Usage
 
-1. Initialize an example config:
+1. Activate the RFdiffusion/SE3nv environment and ensure the package is installed:
+
+```bash
+conda activate SE3nv
+cd /path/to/vwf-binder-design
+```
+
+2. Initialize an example config:
 
 ```bash
 vwf-design init-config --out configs/example_vwf_cdr3.yaml
 ```
 
-2. Edit the config to set paths, motif residues, and hotspot residues.
+3. Edit the config to set:
 
-3. Run the full pipeline:
+- `target.pdb_path`, `motif_residue_indices`, and `target_hotspot_residues`
+- `structure_prediction.af2_cmd` to the full path of `colabfold_batch` in the `colabfold-3.10` env
+- any other tool paths and thresholds you want to customize
+
+4. Run the full pipeline:
 
 ```bash
 vwf-design run-all --config configs/example_vwf_cdr3.yaml

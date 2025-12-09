@@ -112,3 +112,4 @@ def run_structure_prediction(cfg: ProjectConfig, fasta_paths: List[Path]) -> Lis
 
 
 
+

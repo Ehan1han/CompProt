@@ -10,7 +10,7 @@ authors = [
   { name = "BIOE 301E Computational Protein Design Lab" }
 ]
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.9"
 dependencies = [
   "numpy",
   "pandas",
@@ -31,6 +31,7 @@ vwf-design = "vwf_binder_design.cli:app"
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["vwf_binder_design*"]
+
 
 
 

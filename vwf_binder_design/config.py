@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import List, Optional
+from typing import List, Optional, Union
 
 import yaml
 from pydantic import BaseModel, Field, validator
@@ -84,7 +84,7 @@ class ProjectConfig(BaseModel):
     energy: EnergyConfig
 
     @validator("work_dir", pre=True)
-    def _expand_work_dir(cls, v: Path | str) -> Path:
+    def _expand_work_dir(cls, v: Union[Path, str]) -> Path:
         return Path(v).expanduser()
 
 
@@ -149,6 +149,7 @@ def save_config(cfg: ProjectConfig, path: Path) -> None:
     data = cfg.dict()
     with path.open("w") as f:
         yaml.safe_dump(data, f, sort_keys=False)
+
 
 
 

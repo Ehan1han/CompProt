@@ -14,14 +14,26 @@ The instructions assume macOS or Linux, `conda`, and a CUDA-capable GPU for RFdi
 
 ---
 
-## 1. Clone this repo
+## 1. Clone this repo and fetch external tools
 
 ```bash
 git clone <YOUR_REPO_URL> vwf-binder-design
 cd vwf-binder-design
 ```
 
-If you’re working from a local folder (like this course project), you can skip this and just `cd` into it.
+Then clone RFdiffusion, ProteinMPNN, and ColabFold under `external/` using the provided helper script:
+
+```bash
+bash setup_external_tools.sh
+```
+
+This will create:
+
+- `external/RFdiffusion/`
+- `external/ProteinMPNN/`
+- `external/ColabFold/`
+
+These directories (and all models/databases) are **ignored by git** via `.gitignore`.
 
 ---
 
@@ -42,18 +54,53 @@ conda env create -f env/SE3nv.yml
 conda activate SE3nv
 ```
 
-### 2.2. Install RFdiffusion Python package
+### 2.2. Install RFdiffusion Python package and models
 
 Still in `external/RFdiffusion`:
 
-```bash
-cd env/SE3Transformer
-pip install --no-cache-dir -r requirements.txt
-python setup.py install
+1. Install NVIDIA SE(3)-Transformer and RFdiffusion itself:
 
-cd ../..    # back to external/RFdiffusion root
-pip install -e .   # installs the rfdiffusion Python package and run_inference.py script
-```
+   ```bash
+   cd env/SE3Transformer
+   pip install --no-cache-dir -r requirements.txt
+   python setup.py install
+
+   cd ../..    # back to external/RFdiffusion root
+   pip install -e .   # installs the rfdiffusion Python package and run_inference.py script
+   ```
+
+2. Download RFdiffusion model weights **into `external/RFdiffusion/models/`**.
+
+   Recommended: use the helper script:
+
+   ```bash
+   bash scripts/download_models.sh
+   ```
+
+   Or, equivalently, create a `models/` directory and fetch the checkpoints explicitly (as in the RFdiffusion README):
+
+   ```bash
+   mkdir -p models
+   cd models
+
+   wget http://files.ipd.uw.edu/pub/RFdiffusion/6f5902ac237024bdd0c176cb93063dc4/Base_ckpt.pt
+   wget http://files.ipd.uw.edu/pub/RFdiffusion/e29311f6f1bf1af907f9ef9f44b8328b/Complex_base_ckpt.pt
+   wget http://files.ipd.uw.edu/pub/RFdiffusion/60f09a193fb5e5ccdc4980417708dbab/Complex_Fold_base_ckpt.pt
+   wget http://files.ipd.uw.edu/pub/RFdiffusion/74f51cfb8b440f50d70878e05361d8f0/InpaintSeq_ckpt.pt
+   wget http://files.ipd.uw.edu/pub/RFdiffusion/76d00716416567174cdb7ca96e208296/InpaintSeq_Fold_ckpt.pt
+   wget http://files.ipd.uw.edu/pub/RFdiffusion/5532d2e1f3a4738decd58b19d633b3c3/ActiveSite_ckpt.pt
+   wget http://files.ipd.uw.edu/pub/RFdiffusion/12fc204edeae5b57713c5ad7dcb97d39/Base_epoch8_ckpt.pt
+
+   # Optional extras:
+   wget http://files.ipd.uw.edu/pub/RFdiffusion/f572d396fae9206628714fb2ce00f72e/Complex_beta_ckpt.pt
+   wget http://files.ipd.uw.edu/pub/RFdiffusion/1befcb9b28e2f778f53d47f18b7597fa/RF_structure_prediction_weights.pt
+   ```
+
+   Then return to the project root when done:
+
+   ```bash
+   cd /path/to/vwf-binder-design
+   ```
 
 ### 2.3. Install this project and its dependencies into SE3nv
 
@@ -109,35 +156,37 @@ No further path changes are needed.
 
 ## 4. Install ColabFold (AlphaFold via `colabfold_batch`)
 
-ColabFold is used as the structure prediction backend (AlphaFold). We only need the **CLI** `colabfold_batch`.
+ColabFold is used as the structure prediction backend (AlphaFold). It currently requires **Python ≥ 3.10**, so we install it into a **separate env**, then point the config to that CLI.
 
-In `SE3nv`:
+### 4.1. Create a dedicated ColabFold env
 
 ```bash
-conda activate SE3nv
-cd /path/to/vwf-binder-design/external/ColabFold
+conda create -n colabfold-3.10 python=3.10
+conda activate colabfold-3.10
 
+cd /path/to/vwf-binder-design/external/ColabFold
 pip install .   # or: pip install -e .
 ```
 
-Verify:
+Verify and note the full path:
 
 ```bash
 which colabfold_batch
+# e.g. /home/you/miniconda3/envs/colabfold-3.10/bin/colabfold_batch
 ```
 
-You should see a path inside the `SE3nv` environment.
+### 4.2. Point the config at that CLI
 
-The config uses:
+In your YAML (e.g. `configs/my_vwf_cdr3.yaml`), set:
 
 ```yaml
 structure_prediction:
-  af2_cmd: colabfold_batch
+  af2_cmd: /full/path/to/colabfold_batch  # from `which colabfold_batch`
   use_multimer: true
   out_dir: ./work/prediction
 ```
 
-ColabFold’s README also documents optional local database setup (`./setup_databases.sh`). For small-scale runs you can rely on its default behavior, which queries the remote MSA server.
+You **do not** need to activate `colabfold-3.10` when running the pipeline; the `af2_cmd` path will invoke the correct Python 3.10 env automatically. All pipeline commands should still be run from `SE3nv`.
 
 ---
 
@@ -191,19 +240,19 @@ curl -L "https://ftp.uniprot.org/pub/databases/uniprot/current_release/knowledge
 gunzip -f external/databases/uniprot_sprot.fasta.gz
 ```
 
-Build a BLAST protein DB with prefix `external/databases`:
+Build a BLAST protein DB with prefix `external/databases/blast_db`:
 
 ```bash
 makeblastdb \
   -in external/databases/uniprot_sprot.fasta \
   -dbtype prot \
-  -out external/databases
+  -out external/databases/blast_db
 ```
 
-This matches `db_dir: ./external/databases` in the config, and the PSI-BLAST wrapper will call:
+With this setup and `db_dir: ./external/databases` in the config, the PSI-BLAST wrapper will call a command equivalent to:
 
 ```bash
-psiblast -db ./external/databases ...
+psiblast -db ./external/databases/blast_db ...
 ```
 
 ### 6.2. Foldseek structure DB (small PDB set)
@@ -230,19 +279,19 @@ curl -L "https://files.rcsb.org/download/1UBQ.pdb" -o external/databases/pdbs/1U
 curl -L "https://files.rcsb.org/download/2PTC.pdb" -o external/databases/pdbs/2PTC.pdb
 ```
 
-Create the Foldseek DB with the same prefix `external/databases`:
+Create the Foldseek DB with prefix `external/databases/fs_db` (separate from the BLAST prefix):
 
 ```bash
-foldseek createdb external/databases/pdbs external/databases
+foldseek createdb external/databases/pdbs external/databases/fs_db
 ```
 
-The Foldseek wrapper will call:
+With this setup and `db_dir: ./external/databases` in the config, the Foldseek wrapper will call a command equivalent to:
 
 ```bash
-foldseek easy-search <design>.pdb ./external/databases ...
+foldseek easy-search <design>.pdb ./external/databases/fs_db ...
 ```
 
-which now uses this small but functional structure DB.
+which uses this small but functional structure database.
 
 ---
 
@@ -288,12 +337,12 @@ Edit `configs/my_vwf_cdr3.yaml`:
 - `motif_residue_indices`: residue numbers for the CDR3 motif on chain B
 - `target_hotspot_residues`: hotspot patch on vWF A1 chain A
 
-Tool paths are already set to:
+Tool paths are typically set to:
 
 - RFdiffusion: `./external/RFdiffusion/scripts/run_inference.py`
 - ProteinMPNN: `./external/ProteinMPNN/protein_mpnn_run.py`
-- ColabFold: `colabfold_batch`
-- PSI-BLAST/Foldseek DB prefix: `./external/databases`
+- ColabFold: full path to `colabfold_batch` in the `colabfold-3.10` env (see section 4.2)
+- PSI-BLAST/Foldseek DB root: `./external/databases`
 
 ---
 
@@ -345,5 +394,6 @@ git push -u origin main
 ```
 
 On another machine, clone the repo and follow this `SETUP.md` to recreate all external tools, models, and databases locally.
+
 
 
