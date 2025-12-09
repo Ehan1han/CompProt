@@ -1,0 +1,26 @@
+__pycache__/
+*.py[cod]
+*.pyo
+*.DS_Store
+
+# Python virtual environments
+.env
+.venv
+.envrc
+
+# Packaging / build artifacts
+build/
+dist/
+*.egg-info/
+
+# IDE / editor
+.vscode/
+.idea/
+
+# Large / external resources (not tracked in git)
+external/
+work/
+logs/
+*.log
+
+

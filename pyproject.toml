@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "vwf-binder-design"
+version = "0.1.0"
+description = "End-to-end de novo binder design pipeline for vWF A1 using RFdiffusion, ProteinMPNN, AlphaFold/ColabFold, PSI-BLAST, Foldseek, and Rosetta."
+authors = [
+  { name = "BIOE 301E Computational Protein Design Lab" }
+]
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+  "numpy",
+  "pandas",
+  "biopython",
+  "pydantic>=1.10,<3.0",
+  "typer[all]",
+  "pyyaml",
+]
+
+[project.optional-dependencies]
+dev = [
+  "pytest",
+]
+
+[project.scripts]
+vwf-design = "vwf_binder_design.cli:app"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["vwf_binder_design*"]
+
+
+

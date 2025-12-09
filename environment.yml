@@ -1,0 +1,19 @@
+name: vwf-binder-design
+channels:
+  - conda-forge
+  - defaults
+dependencies:
+  - python>=3.10
+  - pip
+  - pip:
+      - -e .
+      - numpy
+      - pandas
+      - biopython
+      - pydantic>=1.10,<3.0
+      - "typer[all]"
+      - pyyaml
+      - pytest
+
+
+
