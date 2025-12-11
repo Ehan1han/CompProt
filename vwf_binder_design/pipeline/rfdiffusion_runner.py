@@ -8,7 +8,9 @@ from vwf_binder_design.config import ProjectConfig
 from vwf_binder_design.io import pdb_tools
 
 
-def build_contigs_for_motif_scaffold(cfg: ProjectConfig, target_chain_length: int) -> str:
+def build_contigs_for_motif_scaffold(
+    cfg: ProjectConfig, target_start: int, target_end: int
+) -> str:
     """
     Build the RFdiffusion contigs specification string for motif scaffolding.
 
@@ -23,22 +25,31 @@ def build_contigs_for_motif_scaffold(cfg: ProjectConfig, target_chain_length: in
     the external script.
     """
 
-    motif_len = len(cfg.target.motif_residue_indices)
+    motif_indices = cfg.target.motif_residue_indices
+    if not motif_indices:
+        raise ValueError("motif_residue_indices must be non-empty for motif scaffolding.")
+
+    motif_len = len(motif_indices)
     binder_total = cfg.rfdiffusion.binder_length
     if binder_total < motif_len:
-        raise ValueError("binder_length must be >= motif motif length.")
+        raise ValueError("binder_length must be >= motif length.")
 
     flanking_total = binder_total - motif_len
     # Split flanking residues evenly before and after motif (off-by-one goes to C-term)
     flank_n = flanking_total // 2
     flank_c = flanking_total - flank_n
 
-    # A simple contig string could look like:
-    # "A1-{lenA} B1-{flank_n} B[motif] B1-{flank_c}"
-    # Where [motif] indicates fixed residues; the exact syntax may need
-    # adjustment by the user according to their RFdiffusion fork.
+    # Use RFdiffusion's contig syntax:
+    # - A{target_start}-{target_end}/0       : target (receptor) chain A, then chain break (0)
+    # - {flank_n}-{flank_n}/B{s}-{e}/{flank_c}-{flank_c} : binder chain to be built around
+    #   motif residues B{s}-{e} taken from the input PDB.
+    motif_start = min(motif_indices)
+    motif_end = max(motif_indices)
 
-    contigs = f"A1-{target_chain_length} B1-{flank_n} B[{motif_len}] B1-{flank_c}"
+    contigs = (
+        f"A{target_start}-{target_end}/0 "
+        f"{flank_n}-{flank_n}/B{motif_start}-{motif_end}/{flank_c}-{flank_c}"
+    )
     return contigs
 
 
@@ -98,8 +109,29 @@ def run_rfdiffusion(cfg: ProjectConfig) -> List[Path]:
     """
 
     structure = pdb_tools.load_structure(cfg.target.pdb_path)
-    target_len = pdb_tools.get_chain_length(structure, cfg.target.target_chain_id)
-    contigs = build_contigs_for_motif_scaffold(cfg, target_len)
+    # Use actual residue numbers on chain A for the contig (RFdiffusion expects
+    # residue IDs present in the input PDB, not a 1..N renumbering).
+    target_start: int | None = None
+    target_end: int | None = None
+    for model in structure:
+        for chain in model:
+            if chain.id == cfg.target.target_chain_id:
+                # Only consider standard residues (exclude waters/hetero, which
+                # can have very large residue numbers such as HOH A 495).
+                resnums = [res.id[1] for res in chain.get_residues() if res.id[0] == " "]
+                if resnums:
+                    target_start = min(resnums)
+                    target_end = max(resnums)
+                break
+        if target_start is not None:
+            break
+    if target_start is None or target_end is None:
+        raise ValueError(
+            f"Could not determine residue range for chain {cfg.target.target_chain_id} "
+            f"in PDB {cfg.target.pdb_path}"
+        )
+
+    contigs = build_contigs_for_motif_scaffold(cfg, target_start, target_end)
 
     input_pdb = _prepare_rfdiffusion_input_pdb(cfg)
     out_dir = cfg.rfdiffusion.out_dir
@@ -107,23 +139,24 @@ def run_rfdiffusion(cfg: ProjectConfig) -> List[Path]:
 
     hotspots_str = ",".join(str(r) for r in cfg.target.target_hotspot_residues)
 
+    # RFdiffusion uses Hydra configs rather than a custom argparse CLI.
+    # We follow the pattern from their examples (see external/RFdiffusion/examples),
+    # passing overrides like:
+    #   inference.input_pdb=<pdb>
+    #   'contigmap.contigs=[<contig-string>]'
+    #   contigmap.length=<len-len>   (optional, left to extra_args)
+    #   inference.num_designs=<N>
     cmd = [
         "python",
         str(cfg.rfdiffusion.rf_script_path),
-        "--pdb",
-        str(input_pdb),
-        "--contigs",
-        contigs,
-        "--num_designs",
-        str(cfg.rfdiffusion.num_designs),
-        "--hotspot_residues",
-        hotspots_str,
-        "--out",
-        str(out_dir),
+        f"inference.input_pdb={input_pdb}",
+        f"contigmap.contigs=[{contigs}]",
+        f"inference.output_prefix={out_dir / 'design'}",
+        f"inference.num_designs={cfg.rfdiffusion.num_designs}",
     ]
 
     if cfg.rfdiffusion.extra_args:
-        # naive split; users can pass a simple string of flags
+        # naive split; users can pass additional hydra overrides as a string
         cmd.extend(cfg.rfdiffusion.extra_args.split())
 
     subprocess.run(cmd, check=True)

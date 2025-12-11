@@ -1,0 +1,52 @@
+project_name: vwf_a1_cdr3_binder_design
+work_dir: ./work
+
+target:
+  pdb_path: ./data/7EOW.pdb
+  target_chain_id: "A"        # vWF A1
+  motif_chain_id: "B"         # caplacizumab nanobody
+  motif_residue_indices: [101, 102, 103, 104, 105, 106, 107, 108, 109]  # example CDR3 residues; edit as needed
+  target_hotspot_residues: [33, 34, 35, 36, 38, 222, 223, 227]         # example hotspot patch on A1; edit as needed
+
+rfdiffusion:
+  rf_script_path: ./external/RFdiffusion/scripts/run_inference.py
+  num_designs: 4
+  binder_length: 60
+  extra_args: ""
+  out_dir: ./work/rfdiffusion
+
+proteinmpnn:
+  mpnn_script_path: ./external/ProteinMPNN/protein_mpnn_run.py
+  num_sequences_per_backbone: 4
+  fix_motif_residues: true
+  out_dir: ./work/proteinmpnn
+
+structure_prediction:
+  af2_cmd: ~/miniconda3/envs/colabfold-3.10/bin/colabfold_batch
+  use_multimer: true
+  out_dir: ./work/prediction
+  # MSA settings:
+  # - remote: use ColabFold's default online MMseqs2 server.
+  # - local_db: use a local MMseqs2 database via --database-path (no internet).
+  # - single_sequence: run without an MSA.
+  msa_mode: local_db
+  # ColabFold MMseqs2 databases set up via setup_databases.sh.
+  # We reuse these both for MSAs and novelty searches.
+  msa_db_dir: ./external/ColabFold/colabfold_db
+
+novelty:
+  psiblast_cmd: psiblast
+  foldseek_cmd: foldseek
+  # Reuse ColabFold's local databases for novelty:
+  # - BLAST DB prefix: <db_dir>/blast_db
+  # - Foldseek DB prefix: <db_dir>/fs_db
+  db_dir: ./external/ColabFold/colabfold_db
+  out_dir: ./work/novelty
+  seq_identity_threshold: 0.3      # below this identity (or low coverage) => novel
+  seq_coverage_threshold: 0.8
+  tmscore_threshold: 0.5           # below this TM-score => structurally novel
+
+energy:
+  rosetta_score_cmd: ./external/rosetta/bin/score_jd2.linuxgccrelease
+  rosetta_relax_cmd: ./external/rosetta/bin/relax.linuxgccrelease
+  pyrosetta_enabled: false

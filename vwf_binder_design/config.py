@@ -42,6 +42,12 @@ class StructurePredictionConfig(BaseModel):
     af2_cmd: Path
     use_multimer: bool = True
     out_dir: Path
+    # MSA configuration:
+    # - "remote": use ColabFold's default online MMseqs2 server.
+    # - "local_db": use a local MMseqs2 database via --database-path.
+    # - "single_sequence": run without an MSA.
+    msa_mode: str = "remote"
+    msa_db_dir: Optional[Path] = None
 
 
 class NoveltyConfig(BaseModel):
@@ -68,6 +74,7 @@ class EnergyConfig(BaseModel):
     """Configuration for Rosetta / PyRosetta scoring."""
 
     rosetta_score_cmd: Optional[Path] = None
+    rosetta_relax_cmd: Optional[Path] = None
     pyrosetta_enabled: bool = False
 
 
@@ -86,26 +93,6 @@ class ProjectConfig(BaseModel):
     @validator("work_dir", pre=True)
     def _expand_work_dir(cls, v: Union[Path, str]) -> Path:
         return Path(v).expanduser()
-
-
-def _resolve_paths_relative_to_config(cfg: ProjectConfig, config_path: Path) -> ProjectConfig:
-    """
-    Resolve any relative paths in the config relative to the config file location.
-    """
-
-    base = config_path.parent
-
-    def _resolve(path: Path) -> Path:
-        return path if path.is_absolute() else (base / path)
-
-    cfg.work_dir = _resolve(cfg.work_dir)
-    cfg.target.pdb_path = _resolve(cfg.target.pdb_path)
-    cfg.rfdiffusion.out_dir = _resolve(cfg.rfdiffusion.out_dir)
-    cfg.proteinmpnn.out_dir = _resolve(cfg.proteinmpnn.out_dir)
-    cfg.structure_prediction.out_dir = _resolve(cfg.structure_prediction.out_dir)
-    cfg.novelty.out_dir = _resolve(cfg.novelty.out_dir)
-    cfg.novelty.db_dir = _resolve(cfg.novelty.db_dir)
-    return cfg
 
 
 def load_config(path: Path) -> ProjectConfig:
@@ -127,7 +114,12 @@ def load_config(path: Path) -> ProjectConfig:
     with path.open("r") as f:
         data = yaml.safe_load(f)
     cfg = ProjectConfig(**data)
-    cfg = _resolve_paths_relative_to_config(cfg, path)
+    # NOTE:
+    # ----
+    # We intentionally do NOT rewrite relative paths here.
+    # Any relative paths in the YAML (e.g. "./data/7EOW.pdb") are resolved
+    # at runtime relative to the current working directory where the user
+    # invokes the CLI, which matches the behavior described in SETUP.md.
     return cfg
 
 

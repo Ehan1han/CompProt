@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Dict
 
 from vwf_binder_design.config import ProjectConfig
+from vwf_binder_design.io import pdb_tools
 
 
 def run_sequence_novelty_search(cfg: ProjectConfig, fasta_path: Path) -> Dict[str, object]:
@@ -90,7 +91,7 @@ def run_sequence_novelty_search(cfg: ProjectConfig, fasta_path: Path) -> Dict[st
 
 def run_structure_novelty_search(cfg: ProjectConfig, pdb_path: Path) -> Dict[str, object]:
     """
-    Call Foldseek on the binder structure.
+    Call Foldseek on the **binder-only** structure.
 
     Summary keys:
         - best_hit_id
@@ -101,6 +102,14 @@ def run_structure_novelty_search(cfg: ProjectConfig, pdb_path: Path) -> Dict[str
 
     out_dir = cfg.novelty.out_dir / "struct"
     out_dir.mkdir(parents=True, exist_ok=True)
+
+    # Extract binder-only structure (motif/binder chain) to avoid scoring the whole complex.
+    full_struct = pdb_tools.load_structure(pdb_path)
+    binder_chain_id = cfg.target.motif_chain_id
+    binder_length = pdb_tools.get_chain_length(full_struct, binder_chain_id)
+    binder_struct = pdb_tools.extract_chain(full_struct, binder_chain_id)
+    binder_pdb_path = out_dir / f"{pdb_path.stem}_binder_{binder_chain_id}.pdb"
+    pdb_tools.write_structure(binder_struct, binder_pdb_path)
 
     # Treat cfg.novelty.db_dir as a directory and use a fixed Foldseek DB prefix under it.
     db_root = cfg.novelty.db_dir
@@ -116,44 +125,63 @@ def run_structure_novelty_search(cfg: ProjectConfig, pdb_path: Path) -> Dict[str
     cmd = [
         str(cfg.novelty.foldseek_cmd),
         "easy-search",
-        str(pdb_path),
+        str(binder_pdb_path),
         str(db_path),
         str(db_out),
         str(tmp_dir),
+        # Use only fields that are widely supported across Foldseek versions.
         "--format-output",
-        "query,target,pident,alnlen,evalue,lddt,lddtfull,tmscore",
+        "query,target,pident,alnlen,evalue",
     ]
 
     with result_tsv.open("w") as out_f:
         subprocess.run(cmd, check=True, stdout=out_f)
 
     best_hit_id = None
-    best_tmscore = 0.0
+    best_tmscore = 0.0  # kept for backward compatibility; not populated explicitly
     best_evalue = 1.0
+    best_coverage = 0.0
 
     if result_tsv.exists() and result_tsv.stat().st_size > 0:
         with result_tsv.open("r") as f:
-            line = f.readline().strip()
-            if line:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
                 fields = line.split("\t")
-                # query,target,pident,alnlen,evalue,lddt,lddtfull,tmscore
-                _, target, _, _, evalue, *_rest, tmscore = fields
+                # We expect at least: query, target, pident, alnlen, evalue
+                if len(fields) < 5:
+                    continue
+                _, target, _, alnlen, evalue = fields[:5]
                 best_hit_id = target
-                best_evalue = float(evalue)
                 try:
-                    best_tmscore = float(tmscore)
+                    best_evalue = float(evalue)
                 except ValueError:
-                    best_tmscore = 0.0
+                    best_evalue = 1.0
+                try:
+                    alnlen_f = float(alnlen)
+                except ValueError:
+                    alnlen_f = 0.0
+                if binder_length > 0 and alnlen_f > 0:
+                    best_coverage = alnlen_f / float(binder_length)
+                # Use the first valid hit only.
+                break
 
+    # Heuristic structural novelty: low e-value and good coverage => non-novel.
     is_struct_novel = True
-    if best_hit_id is not None and best_tmscore >= cfg.novelty.tmscore_threshold:
+    if (
+        best_hit_id is not None
+        and best_evalue <= 1e-3
+        and best_coverage >= cfg.novelty.seq_coverage_threshold
+    ):
         is_struct_novel = False
 
     summary = {
-        "pdb": str(pdb_path),
+        "pdb": str(binder_pdb_path),
         "best_hit_id": best_hit_id,
         "best_hit_tmscore": best_tmscore,
         "best_hit_evalue": best_evalue,
+        "best_hit_coverage": best_coverage,
         "is_structurally_novel": is_struct_novel,
     }
 

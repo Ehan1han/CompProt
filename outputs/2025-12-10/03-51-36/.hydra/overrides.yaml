@@ -1,0 +1,4 @@
+- inference.input_pdb=work/rfdiffusion/target_with_motif.pdb
+- contigmap.contigs=[A27-228/0 45-45/B101-109/46-46]
+- inference.output_prefix=work/rfdiffusion/design
+- inference.num_designs=32

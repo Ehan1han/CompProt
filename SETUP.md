@@ -4,8 +4,8 @@ This guide walks you through setting up this codebase **from scratch** on a loca
 
 - Creating a conda environment
 - Installing RFdiffusion, ProteinMPNN, and ColabFold
-- Installing PSI-BLAST and Foldseek
-- Creating lightweight sequence/structure novelty databases
+- Installing PSI-BLAST for sequence novelty
+- Reusing ColabFold's local databases for sequence/structure novelty (via BLAST + Foldseek)
 - Configuring and running the pipeline
 
 The instructions assume macOS or Linux, `conda`, and a CUDA-capable GPU for RFdiffusion/ColabFold.
@@ -44,7 +44,8 @@ We recommend using **a single environment** that contains:
 - RFdiffusion and its dependencies (as per their `env/SE3nv.yml`)
 - This pipeline’s Python dependencies (`requirements.txt`)
 - ProteinMPNN and ColabFold
-- BLAST+ and Foldseek
+- BLAST+ (for sequence novelty via PSI-BLAST)
+- Foldseek (for automated structure novelty)
 
 ### 2.1. Create RFdiffusion’s SE3nv environment
 
@@ -71,10 +72,11 @@ Still in `external/RFdiffusion`:
 
 2. Download RFdiffusion model weights **into `external/RFdiffusion/models/`**.
 
-   Recommended: use the helper script:
+   Recommended: use the helper script (it expects a download directory argument):
 
    ```bash
-   bash scripts/download_models.sh
+   mkdir -p models
+   bash scripts/download_models.sh models
    ```
 
    Or, equivalently, create a `models/` directory and fetch the checkpoints explicitly (as in the RFdiffusion README):
@@ -140,7 +142,7 @@ conda install pytorch torchvision torchaudio -c pytorch
 
 ProteinMPNN’s main runner script is `protein_mpnn_run.py`, and the pretrained weights are already in the repo (`vanilla_model_weights/`, `soluble_model_weights/`, `ca_model_weights/`).
 
-The config in `configs/example_vwf_cdr3.yaml` points to:
+Your config’s `proteinmpnn` block should point to that script, for example:
 
 ```yaml
 proteinmpnn:
@@ -156,13 +158,14 @@ No further path changes are needed.
 
 ## 4. Install ColabFold (AlphaFold via `colabfold_batch`)
 
-ColabFold is used as the structure prediction backend (AlphaFold). It currently requires **Python ≥ 3.10**, so we install it into a **separate env**, then point the config to that CLI.
+ColabFold is used as the structure prediction backend (AlphaFold). It currently requires **Python ≥ 3.10**, so we install it into a **separate env**, then point the config to that CLI and a local MMseqs2 database for MSA generation.
 
 ### 4.1. Create a dedicated ColabFold env
 
 ```bash
 conda create -n colabfold-3.10 python=3.10
 conda activate colabfold-3.10
+pip install "colabfold[alphafold]"
 
 cd /path/to/vwf-binder-design/external/ColabFold
 pip install .   # or: pip install -e .
@@ -175,16 +178,50 @@ which colabfold_batch
 # e.g. /home/you/miniconda3/envs/colabfold-3.10/bin/colabfold_batch
 ```
 
-### 4.2. Point the config at that CLI
+### 4.2. Set up a local ColabFold MSA and template database
+
+We strongly recommend using **local MSA mode** (no remote MMseqs2 server). From the project root:
+
+```bash
+cd external/ColabFold
+mkdir -p colabfold_db
+
+conda activate colabfold-3.10
+MMSEQS_NO_INDEX=1 ./setup_databases.sh ./colabfold_db
+```
+
+This downloads and prepares the MMseqs2 / template databases under:
+
+```text
+external/ColabFold/colabfold_db
+```
+
+These files are ignored by git.
+
+### 4.3. Point the config at the ColabFold CLI and local MSA DB
 
 In your YAML (e.g. `configs/my_vwf_cdr3.yaml`), set:
 
 ```yaml
 structure_prediction:
-  af2_cmd: /full/path/to/colabfold_batch  # from `which colabfold_batch`
+  af2_cmd: /full/path/to/colabfold_batch      # from `which colabfold_batch`
   use_multimer: true
   out_dir: ./work/prediction
+  # MSA settings:
+  # - remote: use ColabFold's default online MMseqs2 server.
+  # - local_db: use a local MMseqs2 database via --database-path (no internet).
+  # - single_sequence: run without an MSA.
+  msa_mode: local_db
+  msa_db_dir: ./external/ColabFold/colabfold_db
 ```
+
+With this configuration, the pipeline will call:
+
+```bash
+colabfold_batch --database-path ./external/ColabFold/colabfold_db <fasta> <out_dir>
+```
+
+and **will not** contact the public MSA server.
 
 You **do not** need to activate `colabfold-3.10` when running the pipeline; the `af2_cmd` path will invoke the correct Python 3.10 env automatically. All pipeline commands should still be run from `SE3nv`.
 
@@ -211,19 +248,19 @@ The config uses:
 novelty:
   psiblast_cmd: psiblast
   foldseek_cmd: foldseek
-  db_dir: ./external/databases
+  db_dir: ./external/ColabFold/colabfold_db
   out_dir: ./work/novelty
 ```
 
-Next we create light-weight databases under `external/databases`.
+Next we reuse ColabFold's local databases to build BLAST and Foldseek DBs.
 
 ---
 
-## 6. Create lightweight novelty databases
+## 6. Create novelty databases from ColabFold caches
 
-All novelty databases live under `external/databases/`, which is **ignored by git**.
+All novelty databases now live under `external/ColabFold/colabfold_db/`, reusing what `setup_databases.sh` already downloaded.
 
-### 6.1. PSI-BLAST DB (Swiss‑Prot, compact)
+### 6.1. PSI-BLAST DB (from ColabFold's PDB100 sequences)
 
 From the project root:
 
@@ -231,67 +268,52 @@ From the project root:
 conda activate SE3nv
 cd /path/to/vwf-binder-design
 
-mkdir -p external/databases
+# Decompress the PDB100 sequence FASTA shipped with ColabFold
+gunzip -c external/ColabFold/colabfold_db/pdb100_230517.fasta.gz \
+  > external/ColabFold/colabfold_db/pdb100_230517.fasta
 
-# Download Swiss-Prot
-curl -L "https://ftp.uniprot.org/pub/databases/uniprot/current_release/knowledgebase/complete/uniprot_sprot.fasta.gz" \
-  -o external/databases/uniprot_sprot.fasta.gz
-
-gunzip -f external/databases/uniprot_sprot.fasta.gz
-```
-
-Build a BLAST protein DB with prefix `external/databases/blast_db`:
-
-```bash
+# Build a BLAST protein DB with prefix external/ColabFold/colabfold_db/blast_db
 makeblastdb \
-  -in external/databases/uniprot_sprot.fasta \
+  -in external/ColabFold/colabfold_db/pdb100_230517.fasta \
   -dbtype prot \
-  -out external/databases/blast_db
+  -out external/ColabFold/colabfold_db/blast_db
 ```
 
-With this setup and `db_dir: ./external/databases` in the config, the PSI-BLAST wrapper will call a command equivalent to:
+With this setup and `db_dir: ./external/ColabFold/colabfold_db` in the config, the PSI-BLAST wrapper will call a command equivalent to:
 
 ```bash
-psiblast -db ./external/databases/blast_db ...
+psiblast -db ./external/ColabFold/colabfold_db/blast_db ...
 ```
 
-### 6.2. Foldseek structure DB (small PDB set)
+### 6.2. Foldseek structure DB (PDB database)
+
+Foldseek does **not** use the `pdb100_230517.fasta.gz` file directly. Instead, you should
+download and set up a Foldseek PDB database into the same directory that the pipeline uses
+for novelty (the `db_dir`).
 
 From the project root:
 
 ```bash
-conda activate SE3nv
+conda activate SE3nv    # or any env with `foldseek` installed
 cd /path/to/vwf-binder-design
 
-mkdir -p external/databases/pdbs
+# Download and build the PDB Foldseek DB into external/ColabFold/colabfold_db/fs_db*
+foldseek databases PDB \
+  external/ColabFold/colabfold_db/fs_db \
+  external/ColabFold/colabfold_db/tmp_fs
 ```
 
-Add a few PDBs:
+This will create a non-empty Foldseek database with prefix
+`external/ColabFold/colabfold_db/fs_db` that matches what the novelty code expects.
+
+
+With this setup and `db_dir: ./external/ColabFold/colabfold_db` in the config, the Foldseek wrapper will call a command equivalent to:
 
 ```bash
-# Ensure your target PDB is available under data/
-mkdir -p data
-curl -L "https://files.rcsb.org/download/7EOW.pdb" -o data/7EOW.pdb
-
-cp data/7EOW.pdb external/databases/pdbs/
-curl -L "https://files.rcsb.org/download/1CRN.pdb" -o external/databases/pdbs/1CRN.pdb
-curl -L "https://files.rcsb.org/download/1UBQ.pdb" -o external/databases/pdbs/1UBQ.pdb
-curl -L "https://files.rcsb.org/download/2PTC.pdb" -o external/databases/pdbs/2PTC.pdb
+foldseek easy-search <design>.pdb ./external/ColabFold/colabfold_db/fs_db ...
 ```
 
-Create the Foldseek DB with prefix `external/databases/fs_db` (separate from the BLAST prefix):
-
-```bash
-foldseek createdb external/databases/pdbs external/databases/fs_db
-```
-
-With this setup and `db_dir: ./external/databases` in the config, the Foldseek wrapper will call a command equivalent to:
-
-```bash
-foldseek easy-search <design>.pdb ./external/databases/fs_db ...
-```
-
-which uses this small but functional structure database.
+so both sequence and structure novelty are computed **entirely from local caches**.
 
 ---
 
@@ -299,37 +321,55 @@ which uses this small but functional structure database.
 
 Rosetta is not distributed via GitHub. To enable Rosetta scoring:
 
-1. Obtain Rosetta+license from RosettaCommons.
-2. Unpack it under:
+1. **Obtain Rosetta + license from RosettaCommons** and download the **Rosetta 3.15 source bundle**, e.g.  
+   `rosetta_source_3.15_bundle.tar.bz2`.
+
+2. **Build the `score_jd2` and `relax` executables** (from your home directory):
 
    ```bash
-   mkdir -p external/rosetta
-   # unpack so that you have:
-   # external/rosetta/bin/score_jd2.macosclangrelease
+   cd /home/you
+   tar xjf rosetta_source_3.15_bundle.tar.bz2
+
+   cd rosetta_source_3.15_bundle/main/source
+   ./scons.py -j8 mode=release bin score_jd2 relax
    ```
 
-3. In `configs/example_vwf_cdr3.yaml`:
+   After this, you should have something like:
+
+   ```text
+   /home/you/rosetta_source_3.15_bundle/main/source/bin/score_jd2.linuxgccrelease
+   /home/you/rosetta_source_3.15_bundle/main/source/bin/relax.linuxgccrelease
+   ```
+
+3. **Expose Rosetta under `external/rosetta` so the pipeline can find it** (from the project root):
+
+   ```bash
+   cd /path/to/vwf-binder-design
+
+   mkdir -p external/rosetta/bin
+   ln -s /home/you/rosetta_source_3.15_bundle/main/source/bin/score_jd2.linuxgccrelease \
+         external/rosetta/bin/score_jd2.linuxgccrelease
+   ln -s /home/you/rosetta_source_3.15_bundle/main/source/bin/relax.linuxgccrelease \
+         external/rosetta/bin/relax.linuxgccrelease
+   ```
+
+4. **Point the config to these binaries** (in `configs/my_vwf_cdr3.yaml`):
 
    ```yaml
    energy:
-     rosetta_score_cmd: ./external/rosetta/bin/score_jd2.macosclangrelease
+     rosetta_score_cmd: ./external/rosetta/bin/score_jd2.linuxgccrelease
+     rosetta_relax_cmd: ./external/rosetta/bin/relax.linuxgccrelease
      pyrosetta_enabled: false
    ```
 
-If `rosetta_score_cmd` is `null` or not set, the pipeline will skip Rosetta scoring.
+If `rosetta_score_cmd` is `null` or not set, the pipeline will skip Rosetta scoring.  
+If `rosetta_relax_cmd` is `null` or not set, the pipeline will compute only the pre‑relax energy and skip the constrained‑relax energy.
 
 ---
 
 ## 8. Configure the project
 
-Start by copying the example config:
-
-```bash
-cd /path/to/vwf-binder-design
-cp configs/example_vwf_cdr3.yaml configs/my_vwf_cdr3.yaml
-```
-
-Edit `configs/my_vwf_cdr3.yaml`:
+The main config file is `configs/my_vwf_cdr3.yaml`. Edit it to match your system:
 
 - `project_name`: any string
 - `work_dir`: e.g. `./work`
@@ -341,8 +381,11 @@ Tool paths are typically set to:
 
 - RFdiffusion: `./external/RFdiffusion/scripts/run_inference.py`
 - ProteinMPNN: `./external/ProteinMPNN/protein_mpnn_run.py`
-- ColabFold: full path to `colabfold_batch` in the `colabfold-3.10` env (see section 4.2)
-- PSI-BLAST/Foldseek DB root: `./external/databases`
+- ColabFold:
+  - `af2_cmd`: full path to `colabfold_batch` in the `colabfold-3.10` env (see section 4.1)
+  - `msa_mode`: `local_db`
+  - `msa_db_dir`: `./external/ColabFold/colabfold_db` (see section 4.2)
+- PSI-BLAST/Foldseek DB root for novelty: `./external/ColabFold/colabfold_db`
 
 ---
 
@@ -353,20 +396,110 @@ With `SE3nv` active:
 ```bash
 conda activate SE3nv
 cd /path/to/vwf-binder-design
-
-vwf-design run-all --config configs/my_vwf_cdr3.yaml
 ```
 
-Or step-by-step:
+### 9.1 Recommended workflow (manual top‑k selection)
+
+**Step 1 – Generate backbones and sequences**
 
 ```bash
 vwf-design run-rfdiffusion --config configs/my_vwf_cdr3.yaml
 vwf-design run-mpnn        --config configs/my_vwf_cdr3.yaml
-vwf-design run-prediction  --config configs/my_vwf_cdr3.yaml
-vwf-design run-analysis    --config configs/my_vwf_cdr3.yaml
+
 ```
 
-Results will be written under `work/` (ignored by git), including per-design metrics and a final `work/metrics/summary.csv`.
+This produces:
+
+- RFdiffusion backbones in `work/rfdiffusion/*.pdb`
+- ProteinMPNN sequences in `work/proteinmpnn/*/seqs/*.fa`
+
+**Step 2 – Score novelty and energy (binder‑only)**
+
+```bash
+vwf-design score-designs --config configs/my_vwf_cdr3.yaml
+```
+
+This computes, for each binder candidate (`design_X_seqY`):
+
+- **Sequence novelty** (PSI‑BLAST) on binder‑only apo FASTAs  
+- **Structure novelty** (Foldseek) on binder‑only RFdiffusion binders  
+- **Rosetta total score** on RFdiffusion backbones  
+
+and writes a ranked table to:
+
+```text
+work/metrics/designs_preprediction.csv
+```
+
+Open this CSV, review the scores, and **hand‑pick the top‑k `candidate_id` rows** you want to send to structure prediction.
+
+**Step 3 – Run structure prediction only on chosen candidates**
+
+By default, `vwf-design run-prediction` will run ColabFold on all FASTAs in:
+
+- `work/prediction/apo_fastas/*.fasta`
+- `work/prediction/complex_fastas/*.fasta`
+
+To restrict to your chosen `candidate_id`s:
+
+- Keep only the corresponding apo/complex FASTAs for those candidates in these folders (you can move or delete the others).
+- Then run:
+
+```bash
+vwf-design run-prediction --config configs/my_vwf_cdr3.yaml
+```
+
+This writes ColabFold predictions under:
+
+```text
+work/prediction/predictions/<candidate_id>_apo/
+```
+
+**Step 4 – Compute scRMSD and append to summary**
+
+After predictions finish:
+
+```bash
+vwf-design run-analysis --config configs/my_vwf_cdr3.yaml
+```
+
+This:
+
+- Reads `work/metrics/designs_preprediction.csv`
+- For any `candidate_id` that has an apo prediction, computes:
+  - scaffold backbone scRMSD (binder scaffold only)
+  - motif backbone scRMSD
+  - motif all‑atom scRMSD
+- Appends these as `rmsd_*` columns and writes:
+
+```text
+work/metrics/designs_postprediction.csv
+```
+
+You can use this final CSV to prioritize designs, combining **novelty, energy, and scRMSD**.
+
+### 9.2 One‑shot pipeline (all designs through prediction)
+
+If you prefer to run everything for all designs without manual top‑k selection:
+
+```bash
+conda activate SE3nv
+cd /path/to/vwf-binder-design
+
+vwf-design run-all --config configs/my_vwf_cdr3.yaml
+```
+
+This will:
+
+1. Run RFdiffusion
+2. Run ProteinMPNN
+3. Score all designs (`score-designs`)
+4. Run ColabFold prediction for all candidates
+5. Compute scRMSD and write both summaries:
+   - `work/metrics/designs_preprediction.csv`
+   - `work/metrics/designs_postprediction.csv`
+
+Results are written under `work/` (ignored by git).
 
 ---
 
@@ -394,6 +527,3 @@ git push -u origin main
 ```
 
 On another machine, clone the repo and follow this `SETUP.md` to recreate all external tools, models, and databases locally.
-
-
-

@@ -25,7 +25,6 @@ def aggregate_metrics_to_table(work_dir: Path, out_csv: Path) -> None:
             <design_id>/
               rmsd.json
               novelty_seq.json
-              novelty_struct.json
               energy.json
     """
 
@@ -41,13 +40,11 @@ def aggregate_metrics_to_table(work_dir: Path, out_csv: Path) -> None:
 
         rmsd = _load_json_if_exists(design_dir / "rmsd.json")
         nov_seq = _load_json_if_exists(design_dir / "novelty_seq.json")
-        nov_struct = _load_json_if_exists(design_dir / "novelty_struct.json")
         energy = _load_json_if_exists(design_dir / "energy.json")
 
         combined: Dict[str, object] = {"design_id": design_id}
         combined.update({f"rmsd_{k}": v for k, v in rmsd.items()})
         combined.update({f"seqnov_{k}": v for k, v in nov_seq.items()})
-        combined.update({f"structnov_{k}": v for k, v in nov_struct.items()})
         combined.update({f"energy_{k}": v for k, v in energy.items()})
 
         rows.append(combined)
